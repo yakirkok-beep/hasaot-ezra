@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>מנהל ההסעות</title>
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{--accent:#1d4ed8;--accent-light:#dbeafe;--card:#fff;--bg:#f0f4f8;--border:#e2e8f0;--muted:#cbd5e1;--text:#0f172a;--text-dim:#64748b;--input-bg:#f8fafc;--success:#059669;--warn:#d97706}
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;background:var(--bg);font-family:'Rubik','Heebo',sans-serif;direction:rtl;color:var(--text);padding:20px 16px}
+input:focus{border-color:var(--accent)!important;box-shadow:0 0 0 3px rgba(29,78,216,.12);outline:none}
+button:hover:not(:disabled){filter:brightness(1.06)}
+@keyframes fu{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+.fu{animation:fu .35s ease-out}
+@media print{.np{display:none!important}}
+::-webkit-scrollbar{width:6px}::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:3px}
+.card{background:var(--card);border-radius:16px;padding:24px;border:1px solid var(--border);margin-bottom:16px}
+.btn{padding:10px 24px;border-radius:10px;font-weight:600;font-size:14px;cursor:pointer;font-family:inherit;transition:all .15s;border:none}
+.btn-primary{background:var(--accent);color:#fff}
+.btn-ghost{background:transparent;color:var(--text);border:1px solid var(--border)}
+.btn:disabled{opacity:.6;cursor:not-allowed;background:#94a3b8}
+.inp{padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-size:14px;font-family:inherit;direction:rtl;width:100%}
+.inp-label{font-size:13px;color:var(--text-dim);font-weight:500;margin-bottom:4px;display:block}
+.drop-zone{border:2px dashed var(--border);border-radius:14px;padding:24px 20px;text-align:center;cursor:pointer;background:var(--input-bg);transition:all .2s}
+.drop-zone.loaded{border-color:var(--success);background:#f0fdf4}
+.drop-zone.drag{border-color:var(--accent);background:var(--accent-light)}
+.chip{padding:8px 16px;border-radius:8px;cursor:pointer;font-family:inherit;font-size:13px;border:1px solid var(--border);background:var(--card);color:var(--text)}
+.chip.active{border:2px solid var(--accent);background:var(--accent-light);font-weight:700}
+.profile-btn{padding:14px 16px;border-radius:12px;cursor:pointer;font-family:inherit;text-align:right;border:1px solid var(--border);background:var(--card);color:var(--text);width:100%}
+.profile-btn.active{border:2px solid var(--accent);background:var(--accent-light)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{padding:8px 10px;text-align:right;font-size:12px;color:var(--text-dim);font-weight:600;border-bottom:1px solid var(--border);background:var(--input-bg)}
+td{padding:7px 10px;border-bottom:1px solid var(--border)}
+.bar-bg{height:7px;background:var(--muted);border-radius:4px;overflow:hidden;margin-bottom:12px}
+.bar-fill{height:100%;border-radius:4px;transition:width .5s}
+.wa-btn{padding:5px 12px;border-radius:8px;background:#25d366;color:#fff;font-size:12px;font-weight:600;text-decoration:none;font-family:inherit;display:inline-block}
+.summary-box{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px}
+.summary-item{background:rgba(255,255,255,.1);border-radius:12px;padding:12px 10px;text-align:center}
+.tag{font-size:10px;background:#fef3c7;color:#92400e;padding:1px 6px;border-radius:4px;margin-right:4px}
+.inline-input{border:none;background:transparent;font-family:inherit;outline:none;direction:rtl}
+</style>
+</head>
+<body>
+
+<div id="app" style="max-width:900px;margin:0 auto"></div>
+
+<script>
+// ─── State ───
+const S = {
+  step: 0, result: null, regFile: null, fixedFile: null, stops: [], fixedData: {},
+  err: "", eventDate: "", bufferMin: 20,
+  stopDuration: 4, delayBuffer: 10,
+  // per-group targets: { "מחוז דרום בנים": { destination:"...", arrivalTime:"09:30" }, ... }
+  groupTargets: {},
+  // defaults for new groups
+  defaultDestination: "", defaultArrivalTime: "09:30",
+  // Google Maps
+  apiKey: localStorage.getItem("gm_api_key")||"", geoStatus: "", geoProgress: 0,
+  busConfig: [
+    {id:"mini",seats:20,label:"מיניבוס",icon:"🚐",enabled:true,maxCount:"",price:1800},
+    {id:"standard",seats:50,label:"אוטובוס רגיל",icon:"🚌",enabled:true,maxCount:"",price:3000},
+    {id:"large",seats:60,label:"אוטובוס גדול",icon:"🚎",enabled:true,maxCount:"",price:3500},
+  ],
+  reserveOption: 5, customReserve: 5,
+  profile: "recommended", weights: {minBuses:10,minEmpty:7,minTime:4},
+  splitGender: true, splitArea: true,
+};
+
+const PROFILES = [
+  {id:"recommended",name:"🎯 מומלץ",desc:"הכי פרקטי לשטח",weights:{minBuses:10,minEmpty:7,minTime:4}},
+  {id:"cost",name:"💰 חסכון כספי",desc:"מינימום עלות כוללת",weights:{minBuses:8,minEmpty:5,minTime:3}},
+  {id:"efficiency",name:"📊 מינימום בזבוז",desc:"מינימום מושבים ריקים",weights:{minBuses:6,minEmpty:10,minTime:4}},
+  {id:"custom",name:"⚙️ מתקדם",desc:"התאמה אישית",weights:{minBuses:10,minEmpty:7,minTime:4}},
+];
+const RESERVE = [{v:0,l:"בלי"},{v:2,l:"2%"},{v:5,l:"5% (מומלץ)"},{v:10,l:"10%"},{v:-1,l:"מותאם אישית"}];
+
+function uid(){return Math.random().toString(36).slice(2,9)}
+function norm(n){return n?n.toString().replace(/^סניף\s+/,"").replace(/\s+/g," ").trim():""}
+
+function set(k,v){S[k]=v;render()}
+
+function computeGroups(){
+  const vs=S.stops.filter(s=>s.passengers>0&&s.name.trim());
+  let groups=[{label:"כולם"}];
+  if(S.splitArea){
+    const a={};vs.forEach(s=>{const k=s.area||"אחר";if(!a[k])a[k]=true});
+    groups=Object.keys(a).map(l=>({label:l}));
+  }
+  if(S.splitGender){
+    const ex=[];
+    groups.forEach(g=>{ex.push({label:`${g.label} בנים`});ex.push({label:`${g.label} בנות`})});
+    groups=ex;
+  }
+  return groups;
+}
+
+function initGroupTargets(){
+  const groups=computeGroups();
+  const old=S.groupTargets;
+  const gt={};
+  groups.forEach(g=>{
+    gt[g.label]=old[g.label]||{destination:S.defaultDestination,arrivalTime:S.defaultArrivalTime};
+  });
+  S.groupTargets=gt;
+}
+
+function render(){document.getElementById("app").innerHTML=buildHTML()}
+
+// ─── Parsers ───
+function parseReg(wb){
+  const d=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1});
+  let hi=-1,cm={};
+  for(let i=0;i<Math.min(10,d.length);i++){
+    const r=d[i];if(!r)continue;
+    for(let j=0;j<r.length;j++){
+      const v=(r[j]||"").toString().trim();
+      if(v==="שם סניף"||v==="סניף")cm.name=j;
+      if(v==="איזור"||v==="אזור"||v==="מחוז")cm.area=j;
+      if(v.includes('סה"כ חניכים')||v==='סה"כ')cm.total=j;
+      if(v==="בנים")cm.boys=j;if(v==="בנות")cm.girls=j;
+    }
+    if(cm.name!==undefined&&(cm.total!==undefined||cm.boys!==undefined)){hi=i;break}
+  }
+  if(hi===-1)return null;
+  const stops=[];
+  for(let i=hi+1;i<d.length;i++){
+    const r=d[i];if(!r||!r[cm.name])continue;
+    const name=r[cm.name]?.toString().trim();if(!name||name==="NaN")continue;
+    const area=cm.area!==undefined?(r[cm.area]||"").toString().trim():"";
+    const total=cm.total!==undefined?parseInt(r[cm.total]):0;
+    const boys=cm.boys!==undefined?parseInt(r[cm.boys])||0:0;
+    const girls=cm.girls!==undefined?parseInt(r[cm.girls])||0:0;
+    const passengers=total||(boys+girls);if(isNaN(passengers)||passengers<=0)continue;
+    stops.push({id:uid(),name:norm(name),area,boys,girls,passengers,address:"",contact:"",phone:"",noSplit:false});
+  }
+  return stops;
+}
+
+function parseFixed(wb){
+  const d=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1});
+  let hi=-1,cm={};
+  for(let i=0;i<Math.min(10,d.length);i++){
+    const r=d[i];if(!r)continue;
+    for(let j=0;j<r.length;j++){
+      const v=(r[j]||"").toString().trim();
+      if(v==="סניף")cm.name=j;if(v==="מחוז"||v==="איזור")cm.area=j;
+      if(v.includes("כתובת"))cm.address=j;if(v.includes("שם המרכזת")||v.includes("אחראי"))cm.contact=j;
+      if(v.includes("פלאפון")||v.includes("טלפון"))cm.phone=j;
+    }
+    if(cm.name!==undefined&&cm.address!==undefined){hi=i;break}
+  }
+  if(hi===-1)return{};
+  const lk={};
+  for(let i=hi+1;i<d.length;i++){
+    const r=d[i];if(!r||!r[cm.name])continue;
+    const n=norm(r[cm.name]?.toString().trim());if(!n)continue;
+    lk[n]={address:(r[cm.address]||"").toString().trim(),contact:(r[cm.contact]||"").toString().trim(),phone:(r[cm.phone]||"").toString().trim(),area:cm.area!==undefined?(r[cm.area]||"").toString().trim():""};
+  }
+  return lk;
+}
+
+function mergeData(stops,fixed){
+  if(!fixed||!Object.keys(fixed).length)return stops;
+  return stops.map(s=>{
+    const k=norm(s.name);let m=fixed[k];
+    if(!m){const fk=Object.keys(fixed).find(f=>k.includes(f)||f.includes(k));if(fk)m=fixed[fk]}
+    return m?{...s,address:m.address||s.address,contact:m.contact||s.contact,phone:m.phone||s.phone,area:s.area||m.area}:s;
+  });
+}
+
+// ─── Google Maps Geo ───
+async function geocodeAddress(address,region){
+  const q=encodeURIComponent(address+(region?", "+region:", ישראל"));
+  const r=await fetch(`https://maps.googleapis.com/maps/api/geocode/json?address=${q}&key=${S.apiKey}&language=he&region=il`);
+  const d=await r.json();
+  if(d.status==="OK"&&d.results.length>0){
+    const loc=d.results[0].geometry.location;
+    return{lat:loc.lat,lng:loc.lng,formatted:d.results[0].formatted_address};
+  }
+  return null;
+}
+
+async function geocodeAllStops(){
+  S.geoStatus="מאתר כתובות...";S.geoProgress=0;render();
+  let done=0;const total=S.stops.filter(s=>s.passengers>0&&s.name.trim()&&!s.lat).length;
+  for(let i=0;i<S.stops.length;i++){
+    const s=S.stops[i];
+    if(!s.passengers||!s.name.trim()||s.lat)continue;
+    const addr=s.address||s.name;
+    try{
+      const geo=await geocodeAddress(addr);
+      if(geo){S.stops[i].lat=geo.lat;S.stops[i].lng=geo.lng;S.stops[i].geoAddr=geo.formatted}
+      else{S.stops[i].geoErr=true}
+    }catch(e){S.stops[i].geoErr=true}
+    done++;S.geoProgress=Math.round(done/total*100);
+    if(done%3===0)render(); // update UI every 3
+    await new Promise(r=>setTimeout(r,120)); // rate limit
+  }
+  S.geoStatus="";render();
+}
+
+async function geocodeDestinations(){
+  for(const k of Object.keys(S.groupTargets)){
+    const gt=S.groupTargets[k];
+    if(gt.destination&&!gt.lat){
+      const geo=await geocodeAddress(gt.destination);
+      if(geo){gt.lat=geo.lat;gt.lng=geo.lng}
+    }
+  }
+}
+
+function haversine(lat1,lng1,lat2,lng2){
+  const R=6371;const dLat=(lat2-lat1)*Math.PI/180;const dLng=(lng2-lng1)*Math.PI/180;
+  const a=Math.sin(dLat/2)**2+Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLng/2)**2;
+  return R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+}
+
+// Nearest-neighbor route from destination backwards
+function routeStops(stops,destLat,destLng){
+  if(!destLat||stops.length<=1)return stops;
+  const geoStops=stops.filter(s=>s.lat&&s.lng);
+  const noGeo=stops.filter(s=>!s.lat||!s.lng);
+  if(geoStops.length<=1)return [...geoStops,...noGeo];
+
+  // Build route from dest backwards (last pickup should be closest to dest)
+  const ordered=[];const remaining=[...geoStops];
+  let curLat=destLat,curLng=destLng;
+  while(remaining.length>0){
+    let nearIdx=0,nearDist=Infinity;
+    for(let i=0;i<remaining.length;i++){
+      const d=haversine(curLat,curLng,remaining[i].lat,remaining[i].lng);
+      if(d<nearDist){nearDist=d;nearIdx=i}
+    }
+    ordered.unshift(remaining[nearIdx]); // prepend = reverse order
+    curLat=remaining[nearIdx].lat;curLng=remaining[nearIdx].lng;
+    remaining.splice(nearIdx,1);
+  }
+  return [...noGeo,...ordered]; // no-geo stops first, then geo-routed
+}
+
+function estimateTravelMin(stops,destLat,destLng){
+  // Estimate total minutes: sum of leg distances / avg speed 60km/h + pickup time
+  if(!destLat||stops.length===0)return stops.length*S.stopDuration+S.delayBuffer+S.bufferMin;
+  let totalKm=0;
+  const allPoints=[...stops.filter(s=>s.lat&&s.lng)];
+  if(allPoints.length===0)return stops.length*S.stopDuration+S.delayBuffer+S.bufferMin;
+  for(let i=1;i<allPoints.length;i++){
+    totalKm+=haversine(allPoints[i-1].lat,allPoints[i-1].lng,allPoints[i].lat,allPoints[i].lng);
+  }
+  // Last stop to destination
+  const last=allPoints[allPoints.length-1];
+  totalKm+=haversine(last.lat,last.lng,destLat,destLng);
+  const driveMin=totalKm/60*60; // 60 km/h avg
+  return Math.ceil(driveMin+stops.length*S.stopDuration+S.delayBuffer+S.bufferMin);
+}
+
+function computeLegTimes(stops,destLat,destLng){
+  // Return array of cumulative minutes from first stop
+  const times=[0];
+  const pts=stops.filter(s=>s.lat&&s.lng);
+  if(pts.length<=1)return stops.map((_,i)=>i*S.stopDuration);
+  for(let i=1;i<stops.length;i++){
+    const prev=stops[i-1],cur=stops[i];
+    if(prev.lat&&prev.lng&&cur.lat&&cur.lng){
+      const km=haversine(prev.lat,prev.lng,cur.lat,cur.lng);
+      const driveMin=km/60*60;
+      times.push(times[times.length-1]+Math.ceil(driveMin)+S.stopDuration);
+    } else {
+      times.push(times[times.length-1]+S.stopDuration);
+    }
+  }
+  return times;
+}
+
+// ─── File Handlers ───
+function handleRegFile(input){
+  const file=input.files[0];if(!file)return;
+  const reader=new FileReader();
+  reader.onload=function(e){
+    try{
+      S.err="";
+      const wb=XLSX.read(new Uint8Array(e.target.result),{type:"array"});
+      const p=parseReg(wb);
+      if(!p||!p.length){S.err="לא זוהו נתונים. וודא עמודות: שם סניף, בנים, בנות";render();return}
+      S.stops=Object.keys(S.fixedData).length?mergeData(p,S.fixedData):p;
+      S.regFile=file.name;initGroupTargets();render();
+    }catch(ex){S.err="שגיאה: "+ex.message;render()}
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function handleFixedFile(input){
+  const file=input.files[0];if(!file)return;
+  const reader=new FileReader();
+  reader.onload=function(e){
+    try{
+      const wb=XLSX.read(new Uint8Array(e.target.result),{type:"array"});
+      S.fixedData=parseFixed(wb);S.fixedFile=file.name;
+      if(S.stops.length)S.stops=mergeData(S.stops,S.fixedData);
+      render();
+    }catch(ex){S.err="שגיאה בקריאת קובץ קבוע";render()}
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+// ─── Optimization ───
+async function optimize(){
+  S.geoStatus="מחשב הסעות...";render();
+
+  // Geocode if API key present and stops don't have coords yet
+  if(S.apiKey){
+    const needGeo=S.stops.some(s=>s.passengers>0&&s.name.trim()&&!s.lat);
+    if(needGeo)await geocodeAllStops();
+    await geocodeDestinations();
+  }
+
+  const vs=S.stops.filter(s=>s.passengers>0&&s.name.trim());
+  const reservePct=S.reserveOption===-1?S.customReserve:S.reserveOption;
+  let groups=[{label:"כולם",stops:[...vs]}];
+
+  if(S.splitArea){
+    const a={};vs.forEach(s=>{const k=s.area||"אחר";if(!a[k])a[k]=[];a[k].push(s)});
+    groups=Object.entries(a).map(([l,st])=>({label:l,stops:st}));
+  }
+  if(S.splitGender){
+    const ex=[];
+    groups.forEach(g=>{
+      const b=g.stops.filter(s=>s.boys>0).map(s=>({...s,passengers:s.boys,gender:"בנים"}));
+      const gl=g.stops.filter(s=>s.girls>0).map(s=>({...s,passengers:s.girls,gender:"בנות"}));
+      if(b.length)ex.push({label:`${g.label} בנים`,stops:b});
+      if(gl.length)ex.push({label:`${g.label} בנות`,stops:gl});
+    });
+    if(ex.length)groups=ex;
+  }
+
+  const bt=S.busConfig.filter(b=>b.enabled).map(b=>({...b,maxCount:b.maxCount?parseInt(b.maxCount):999})).sort((a,b)=>b.seats-a.seats);
+  const allRes=[];let busNum=1;
+
+  for(const group of groups){
+    const gt=S.groupTargets[group.label]||{destination:S.defaultDestination,arrivalTime:S.defaultArrivalTime};
+    const tp=group.stops.reduce((s,st)=>s+st.passengers,0);
+    const tr=Math.ceil(tp*(1+reservePct/100));
+    if(!bt.length||tr===0)continue;
+
+    const cands=[];
+    function gen(rem,combo,idx){
+      if(rem<=0){cands.push([...combo]);return}
+      if(idx>=bt.length||cands.length>5000)return;
+      const b=bt[idx];const mx=Math.min(b.maxCount,Math.ceil(rem/b.seats)+1);
+      for(let c=0;c<=mx;c++){combo.push({...b,count:c});gen(rem-c*b.seats,combo,idx+1);combo.pop()}
+    }
+    gen(tr,[],0);
+
+    let best=null,bs=Infinity;
+    for(const co of cands){
+      const ts=co.reduce((s,c)=>s+c.count*c.seats,0);if(ts<tr)continue;
+      const tb=co.reduce((s,c)=>s+c.count,0);const em=ts-tr;
+      const cost=co.reduce((s,c)=>s+c.count*(c.price||0),0);
+      const sc=(S.weights.minBuses/10)*tb*10+(S.weights.minEmpty/10)*em+(cost>0?.3*cost/1000:0);
+      if(sc<bs){bs=sc;best={combo:co,totalSeats:ts,totalBuses:tb,emptySeats:em,totalCost:cost}}
+    }
+    if(!best){const b=bt[0];const n=Math.ceil(tr/b.seats);best={combo:[{...b,count:n}],totalSeats:n*b.seats,totalBuses:n,emptySeats:n*b.seats-tr,totalCost:n*(b.price||0)}}
+
+    const buses=[];
+    for(const it of best.combo)for(let i=0;i<it.count;i++)buses.push({id:busNum++,type:it.label,icon:it.icon,seats:it.seats,stops:[],totalPassengers:0,price:it.price||0});
+
+    // Geo-aware assignment: sort stops by distance from destination (farthest first)
+    let sorted;
+    if(gt.lat&&gt.lng){
+      sorted=[...group.stops].sort((a,b)=>{
+        const da=(a.lat&&a.lng)?haversine(a.lat,a.lng,gt.lat,gt.lng):9999;
+        const db=(b.lat&&b.lng)?haversine(b.lat,b.lng,gt.lat,gt.lng):9999;
+        return db-da; // farthest first for bin packing, route will fix order
+      });
+    } else {
+      sorted=[...group.stops].sort((a,b)=>b.passengers-a.passengers);
+    }
+
+    // Geo-aware bin packing: prefer same-region stops in same bus
+    for(const stop of sorted){
+      let done=false;
+      // Try buses that already have a nearby stop
+      if(stop.lat&&stop.lng){
+        let bestBus=null,bestDist=Infinity;
+        for(const bus of buses){
+          if(bus.totalPassengers+stop.passengers>bus.seats)continue;
+          if(bus.stops.length===0){if(!bestBus)bestBus=bus;continue}
+          const avgLat=bus.stops.reduce((s,st)=>s+(st.lat||0),0)/bus.stops.length;
+          const avgLng=bus.stops.reduce((s,st)=>s+(st.lng||0),0)/bus.stops.length;
+          if(avgLat&&avgLng){
+            const d=haversine(stop.lat,stop.lng,avgLat,avgLng);
+            if(d<bestDist){bestDist=d;bestBus=bus}
+          }
+        }
+        if(bestBus){bestBus.stops.push({...stop});bestBus.totalPassengers+=stop.passengers;done=true}
+      }
+      if(!done){
+        for(const bus of buses){
+          if(bus.totalPassengers+stop.passengers<=bus.seats){bus.stops.push({...stop});bus.totalPassengers+=stop.passengers;done=true;break}
+        }
+      }
+      if(!done){let rem=stop.passengers;for(const bus of buses){const sp=bus.seats-bus.totalPassengers;if(sp>0&&rem>0){const tk=Math.min(sp,rem);bus.stops.push({...stop,passengers:tk,split:true});bus.totalPassengers+=tk;rem-=tk}}}
+    }
+
+    // Route each bus's stops geographically
+    for(const bus of buses){
+      if(bus.stops.length>1){
+        bus.stops=routeStops(bus.stops,gt.lat,gt.lng);
+      }
+    }
+
+    allRes.push({...best,buses,label:group.label,totalPassengers:tp,totalWithReserve:tr});
+  }
+
+  // Schedule — per group arrival time with real distances
+  const allBuses=[];
+  allRes.forEach(g=>{
+    const gt=S.groupTargets[g.label]||{destination:S.defaultDestination,arrivalTime:S.defaultArrivalTime};
+    const [ah,am]=(gt.arrivalTime||"09:30").split(":").map(Number);const aMin=ah*60+am;
+    g.destination=gt.destination;g.arrivalTime=gt.arrivalTime;
+    g.buses.forEach(bus=>{
+      const legTimes=computeLegTimes(bus.stops,gt.lat,gt.lng);
+      const totalTravel=estimateTravelMin(bus.stops,gt.lat,gt.lng);
+      const depMin=aMin-totalTravel;
+      const schedule=bus.stops.map((stop,i)=>{
+        const m=depMin+legTimes[i];
+        const h=Math.floor((((m%1440)+1440)%1440)/60);const mm=(((m%1440)+1440)%1440)%60;
+        let run=0;for(let j=0;j<=i;j++)run+=bus.stops[j].passengers;
+        // Distance info
+        let distInfo="";
+        if(i>0&&bus.stops[i-1].lat&&stop.lat){
+          const km=haversine(bus.stops[i-1].lat,bus.stops[i-1].lng,stop.lat,stop.lng);
+          distInfo=Math.round(km)+" ק״מ";
+        }
+        return{...stop,time:`${String(h).padStart(2,"0")}:${String(mm).padStart(2,"0")}`,runningTotal:run,distInfo};
+      });
+      const dH=Math.floor((((depMin%1440)+1440)%1440)/60);const dM=(((depMin%1440)+1440)%1440)%60;
+      // Total km for bus
+      let totalKm=0;
+      for(let i=1;i<bus.stops.length;i++){
+        if(bus.stops[i-1].lat&&bus.stops[i].lat)totalKm+=haversine(bus.stops[i-1].lat,bus.stops[i-1].lng,bus.stops[i].lat,bus.stops[i].lng);
+      }
+      if(bus.stops.length>0&&bus.stops[bus.stops.length-1].lat&&gt.lat)totalKm+=haversine(bus.stops[bus.stops.length-1].lat,bus.stops[bus.stops.length-1].lng,gt.lat,gt.lng);
+
+      allBuses.push({...bus,schedule,departureTime:`${String(dH).padStart(2,"0")}:${String(dM).padStart(2,"0")}`,estimatedArrival:gt.arrivalTime,groupLabel:g.label,destination:gt.destination,totalKm:Math.round(totalKm),totalTravelMin:totalTravel});
+    });
+  });
+
+  S.result={
+    totalPassengers:allRes.reduce((s,r)=>s+r.totalPassengers,0),
+    totalWithReserve:allRes.reduce((s,r)=>s+r.totalWithReserve,0),
+    totalBuses:allRes.reduce((s,r)=>s+r.totalBuses,0),
+    totalSeats:allRes.reduce((s,r)=>s+r.totalSeats,0),
+    emptySeats:allRes.reduce((s,r)=>s+r.emptySeats,0),
+    totalCost:allRes.reduce((s,r)=>s+r.totalCost,0),
+    groups:allRes,allBuses
+  };
+  S.geoStatus="";S.step=4;render();
+}
+
+// ─── Render ───
+function buildHTML(){
+  const vs=S.stops.filter(s=>s.passengers>0&&s.name.trim());
+  const tP=vs.reduce((s,st)=>s+st.passengers,0);
+  const tB=vs.reduce((s,st)=>s+(st.boys||0),0);
+  const tG=vs.reduce((s,st)=>s+(st.girls||0),0);
+  const areas=[...new Set(vs.map(s=>s.area).filter(Boolean))];
+  const reservePct=S.reserveOption===-1?S.customReserve:S.reserveOption;
+
+  let h=`
+  <div style="text-align:center;margin-bottom:24px;padding:22px 20px;background:linear-gradient(135deg,#0f2847,#1d4ed8);border-radius:18px;color:#fff;position:relative;overflow:hidden">
+    <div style="position:absolute;top:-30px;left:-30px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.05)"></div>
+    <div style="font-size:32px">🚌</div>
+    <h1 style="font-size:24px;font-weight:800;margin-bottom:4px">מנהל ההסעות</h1>
+    <p style="font-size:13px;opacity:.75">העלה קובץ נרשמים → קבל סידור הסעות מוכן</p>
+  </div>`;
+
+  // Steps
+  if(S.step<4){
+    const names=["ייבוא נתונים","פרטי אירוע","אוטובוסים","אופטימיזציה"];
+    h+=`<div class="np" style="display:flex;gap:0;margin-bottom:24px">`;
+    names.forEach((n,i)=>{
+      h+=`<div style="flex:1;display:flex;align-items:center">
+        <div style="width:36px;height:36px;border-radius:50%;flex-shrink:0;background:${i<=S.step?"var(--accent)":"var(--muted)"};color:${i<=S.step?"#fff":"var(--text-dim)"};display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;${i===S.step?"box-shadow:0 0 0 4px rgba(29,78,216,.15)":""}">
+          ${i<S.step?"✓":i+1}
+        </div>`;
+      if(i<names.length-1)h+=`<div style="flex:1;height:3px;background:${i<S.step?"var(--accent)":"var(--muted)"};margin:0 4px"></div>`;
+      h+=`</div>`;
+    });
+    h+=`</div>`;
+  }
+
+  // ═══ Step 0 ═══
+  if(S.step===0){
+    h+=`<div class="fu"><div class="card">
+      <h2 style="font-size:20px;font-weight:700;margin-bottom:6px">📥 ייבוא קובץ נרשמים</h2>
+      <p style="font-size:13px;color:var(--text-dim);margin-bottom:16px">העלה את קובץ ה-Excel עם הנרשמים לפי סניף. העמודות מזוהות אוטומטית.</p>
+      <div class="drop-zone ${S.regFile?"loaded":""}" onclick="document.getElementById('regInput').click()">
+        <input type="file" id="regInput" accept=".xlsx,.xls,.csv" style="display:none" onchange="handleRegFile(this)">
+        <div style="font-size:30px;margin-bottom:6px">${S.regFile?"✅":"📂"}</div>
+        <div style="font-size:14px;font-weight:600;margin-bottom:2px">${S.regFile?`✓ ${S.regFile}`:"קובץ נרשמים (Excel)"}</div>
+        <div style="font-size:12px;color:var(--text-dim)">${S.regFile?"לחץ להחלפה":"לחץ לבחירת קובץ"}</div>
+      </div>
+      <div style="margin-top:16px">
+        <p style="font-size:13px;color:var(--text-dim);margin-bottom:8px">אופציונלי: קובץ נתונים קבועים (כתובות, מרכזות, טלפונים)</p>
+        <div class="drop-zone ${S.fixedFile?"loaded":""}" onclick="document.getElementById('fixedInput').click()">
+          <input type="file" id="fixedInput" accept=".xlsx,.xls,.csv" style="display:none" onchange="handleFixedFile(this)">
+          <div style="font-size:30px;margin-bottom:6px">${S.fixedFile?"✅":"📂"}</div>
+          <div style="font-size:14px;font-weight:600;margin-bottom:2px">${S.fixedFile?`✓ ${S.fixedFile}`:"נתונים קבועים (אופציונלי)"}</div>
+          <div style="font-size:12px;color:var(--text-dim)">${S.fixedFile?"לחץ להחלפה":"לחץ לבחירת קובץ"}</div>
+        </div>
+      </div>
+      ${S.err?`<div style="margin-top:12px;padding:10px 14px;background:#fef2f2;border-radius:10px;color:#b91c1c;font-size:13px">⚠️ ${S.err}</div>`:""}
+
+      <div style="margin-top:16px;padding:14px;background:var(--input-bg);border-radius:12px;border:1px solid var(--border)">
+        <div style="font-size:13px;font-weight:600;color:var(--text-dim);margin-bottom:8px">🗺️ Google Maps API (למסלולים וזמני נסיעה אמיתיים)</div>
+        <div style="display:flex;gap:8px;align-items:end">
+          <div style="flex:1"><label class="inp-label">API Key</label><input class="inp" type="password" placeholder="AIza..." value="${S.apiKey}" oninput="S.apiKey=this.value;localStorage.setItem('gm_api_key',this.value)" style="font-size:13px;direction:ltr;text-align:left"></div>
+        </div>
+        <div style="font-size:11px;color:var(--text-dim);margin-top:6px">צריך מפתח עם Geocoding API מופעל. <a href="https://console.cloud.google.com/apis/credentials" target="_blank" style="color:var(--accent)">קבל מפתח כאן</a>. בלי מפתח — המערכת עובדת עם חישובי זמן קבועים.</div>
+        ${S.geoStatus?`<div style="margin-top:8px;padding:8px 12px;background:var(--accent-light);border-radius:8px;font-size:13px;color:var(--accent);font-weight:500">${S.geoStatus} ${S.geoProgress?S.geoProgress+"%":""}</div>`:""}
+      </div>
+    </div>`;
+
+    if(S.stops.length>0){
+      h+=`<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+          <h3 style="font-size:16px;font-weight:700">📋 ${S.stops.length} סניפים נטענו</h3>
+          <div style="display:flex;gap:12px;font-size:13px;color:var(--text-dim);font-weight:600">
+            <span>👥 ${tP}</span><span>👦 ${tB}</span><span>👧 ${tG}</span>${areas.length?`<span>📍 ${areas.length} מחוזות</span>`:""}
+          </div>
+        </div>
+        <div style="max-height:380px;overflow-y:auto;border-radius:10px;border:1px solid var(--border)">
+          <table><thead><tr>
+            <th style="text-align:right">סניף</th><th style="text-align:right">מחוז</th><th style="text-align:right">כתובת</th>
+            <th style="text-align:center">בנים</th><th style="text-align:center">בנות</th><th style="text-align:center">סה״כ</th>
+            <th style="text-align:right">מרכזת</th><th>📍</th><th></th>
+          </tr></thead><tbody>`;
+      S.stops.forEach((s,i)=>{
+        h+=`<tr>
+          <td><input class="inline-input" style="font-size:13px;font-weight:500;color:var(--text);width:100%" value="${s.name}" onchange="S.stops[${i}].name=this.value;render()"></td>
+          <td style="font-size:12px;color:var(--text-dim)">${s.area}</td>
+          <td><input class="inline-input" style="font-size:12px;color:${s.address?"var(--text)":"var(--muted)"};width:100%" value="${s.address}" placeholder="—" onchange="S.stops[${i}].address=this.value;render()"></td>
+          <td style="text-align:center"><input class="inline-input" type="number" style="font-size:13px;text-align:center;width:40px;color:var(--text)" value="${s.boys||""}" onchange="S.stops[${i}].boys=+this.value||0;S.stops[${i}].passengers=S.stops[${i}].boys+S.stops[${i}].girls;render()"></td>
+          <td style="text-align:center"><input class="inline-input" type="number" style="font-size:13px;text-align:center;width:40px;color:var(--text)" value="${s.girls||""}" onchange="S.stops[${i}].girls=+this.value||0;S.stops[${i}].passengers=S.stops[${i}].boys+S.stops[${i}].girls;render()"></td>
+          <td style="text-align:center;font-weight:700;color:var(--accent)">${s.passengers}</td>
+          <td style="font-size:11px;color:var(--text-dim);max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.contact||""}</td>
+          <td style="font-size:12px;text-align:center" title="${s.lat?s.lat.toFixed(3)+","+s.lng.toFixed(3):"לא אותר"}">${s.lat?"📍":s.geoErr?"⚠️":""}</td>
+          <td><button onclick="S.stops.splice(${i},1);render()" style="background:none;border:none;cursor:pointer;color:#ef4444;font-size:14px">✕</button></td>
+        </tr>`;
+      });
+      h+=`</tbody></table></div>
+        <div style="margin-top:10px"><button class="btn btn-ghost" style="font-size:12px;padding:6px 14px" onclick="S.stops.push({id:uid(),name:'',area:'',boys:0,girls:0,passengers:0,address:'',contact:'',phone:'',noSplit:false});render()">+ הוסף שורה</button></div>
+
+        <div style="margin-top:16px;display:flex;gap:14px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-radius:10px;border:1px solid ${S.splitGender?"var(--accent)":"var(--border)"};background:${S.splitGender?"var(--accent-light)":"var(--input-bg)"};cursor:pointer;font-weight:500;font-size:14px">
+            <input type="checkbox" ${S.splitGender?"checked":""} onchange="S.splitGender=this.checked;initGroupTargets();render()" style="accent-color:var(--accent)">👦👧 הפרדת בנים/בנות</label>
+          <label style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-radius:10px;border:1px solid ${S.splitArea?"var(--accent)":"var(--border)"};background:${S.splitArea?"var(--accent-light)":"var(--input-bg)"};cursor:pointer;font-weight:500;font-size:14px">
+            <input type="checkbox" ${S.splitArea?"checked":""} onchange="S.splitArea=this.checked;initGroupTargets();render()" style="accent-color:var(--accent)">📍 הפרדה לפי מחוז</label>
+        </div>
+
+        <div style="margin-top:20px"><button class="btn btn-primary" ${!vs.length?"disabled":""} onclick="initGroupTargets();S.step=1;render()">המשך — יעדים וזמנים →</button></div>
+      </div>`;
+    }
+    h+=`</div>`;
+  }
+
+  // ═══ Step 1 ═══
+  if(S.step===1){
+    const groups=computeGroups();
+    const gk=Object.keys(S.groupTargets);
+    h+=`<div class="card fu">
+      <h2 style="font-size:20px;font-weight:700;margin-bottom:6px">📍 יעדים וזמנים לכל קבוצה</h2>
+      <p style="font-size:13px;color:var(--text-dim);margin-bottom:16px">הגדר יעד ושעת הגעה לכל מחוז/מגדר. אפשר למלא את ברירת המחדל ולשנות רק מה שצריך.</p>
+
+      <div style="padding:14px;background:var(--input-bg);border-radius:12px;border:1px solid var(--border);margin-bottom:16px">
+        <div style="font-size:13px;font-weight:600;color:var(--text-dim);margin-bottom:8px">📌 ברירת מחדל (יוחל על כל הקבוצות)</div>
+        <div style="display:grid;grid-template-columns:2fr 1fr;gap:12px">
+          <div><label class="inp-label">יעד</label><input class="inp" placeholder="שם מקום / כתובת..." value="${S.defaultDestination}" oninput="S.defaultDestination=this.value;Object.keys(S.groupTargets).forEach(k=>{if(!S.groupTargets[k]._custom){S.groupTargets[k].destination=this.value}});render()"></div>
+          <div><label class="inp-label">שעת הגעה</label><input class="inp" type="time" value="${S.defaultArrivalTime}" onchange="S.defaultArrivalTime=this.value;Object.keys(S.groupTargets).forEach(k=>{if(!S.groupTargets[k]._customTime){S.groupTargets[k].arrivalTime=this.value}});render()"></div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px">`;
+    gk.forEach((label,i)=>{
+      const t=S.groupTargets[label];
+      h+=`<div style="padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--card)">
+        <div style="font-size:14px;font-weight:700;margin-bottom:8px;color:var(--accent)">📍 ${label}</div>
+        <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
+          <div><label class="inp-label">יעד</label><input class="inp" value="${t.destination}" oninput="S.groupTargets['${label}'].destination=this.value;S.groupTargets['${label}']._custom=true"></div>
+          <div><label class="inp-label">שעת הגעה</label><input class="inp" type="time" value="${t.arrivalTime}" onchange="S.groupTargets['${label}'].arrivalTime=this.value;S.groupTargets['${label}']._customTime=true"></div>
+        </div>
+      </div>`;
+    });
+    h+=`</div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px">
+        <div><label class="inp-label">תאריך (אופציונלי)</label><input class="inp" type="date" value="${S.eventDate}" onchange="S.eventDate=this.value"></div>
+      </div>
+
+      <div style="padding:16px;background:var(--input-bg);border-radius:12px;border:1px solid var(--border)">
+        <div style="font-size:13px;font-weight:600;color:var(--text-dim);margin-bottom:10px">⏱ זמנים (משותף לכולם)</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
+          <div><label class="inp-label">ביטחון (דק׳)</label><input class="inp" type="number" value="${S.bufferMin}" onchange="S.bufferMin=+this.value"></div>
+          <div><label class="inp-label">עצירה בתחנה (דק׳)</label><input class="inp" type="number" value="${S.stopDuration}" onchange="S.stopDuration=+this.value"></div>
+          <div><label class="inp-label">תוספת איחורים (דק׳)</label><input class="inp" type="number" value="${S.delayBuffer}" onchange="S.delayBuffer=+this.value"></div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-top:24px">
+        <button class="btn btn-ghost" onclick="S.step=0;render()">← חזרה</button>
+        <button class="btn btn-primary" onclick="S.step=2;render()">המשך →</button>
+      </div>
+    </div>`;
+  }
+
+  // ═══ Step 2 ═══
+  if(S.step===2){
+    h+=`<div class="card fu">
+      <h2 style="font-size:20px;font-weight:700;margin-bottom:20px">🚌 סוגי אוטובוסים ורזרבה</h2>
+      <div style="display:flex;flex-direction:column;gap:10px">`;
+    S.busConfig.forEach((bus,i)=>{
+      h+=`<div style="display:flex;align-items:center;gap:12px;padding:14px;border-radius:12px;border:1px solid ${bus.enabled?"var(--accent)":"var(--border)"};background:${bus.enabled?"var(--accent-light)":"var(--input-bg)"}">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;min-width:150px">
+          <input type="checkbox" ${bus.enabled?"checked":""} onchange="S.busConfig[${i}].enabled=this.checked;render()" style="width:18px;height:18px;accent-color:var(--accent)">
+          <span style="font-size:20px">${bus.icon}</span>${bus.label} (${bus.seats})
+        </label>
+        <div><label class="inp-label">מקס׳</label><input class="inp" type="number" placeholder="∞" value="${bus.maxCount}" onchange="S.busConfig[${i}].maxCount=this.value" style="width:70px"></div>
+        <div><label class="inp-label">₪</label><input class="inp" type="number" value="${bus.price}" onchange="S.busConfig[${i}].price=+this.value" style="width:90px"></div>
+      </div>`;
+    });
+    h+=`</div>
+      <div style="margin-top:20px;padding:16px;background:var(--input-bg);border-radius:12px;border:1px solid var(--border)">
+        <div style="display:flex;flex-wrap:wrap;gap:8px">`;
+    RESERVE.forEach(o=>{
+      h+=`<button class="chip ${S.reserveOption===o.v?"active":""}" onclick="S.reserveOption=${o.v};render()">${o.l}</button>`;
+    });
+    h+=`</div>${S.reserveOption===-1?`<div style="margin-top:8px"><label class="inp-label">%</label><input class="inp" type="number" value="${S.customReserve}" onchange="S.customReserve=+this.value" style="width:80px"></div>`:""}</div>
+      <div style="display:flex;justify-content:space-between;margin-top:24px">
+        <button class="btn btn-ghost" onclick="S.step=1;render()">← חזרה</button>
+        <button class="btn btn-primary" onclick="S.step=3;render()">המשך →</button>
+      </div>
+    </div>`;
+  }
+
+  // ═══ Step 3 ═══
+  if(S.step===3){
+    h+=`<div class="card fu">
+      <h2 style="font-size:20px;font-weight:700;margin-bottom:20px">⚡ אופטימיזציה</h2>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:20px">`;
+    PROFILES.forEach(p=>{
+      h+=`<button class="profile-btn ${S.profile===p.id?"active":""}" onclick="S.profile='${p.id}';${p.id!=="custom"?`S.weights={minBuses:${p.weights.minBuses},minEmpty:${p.weights.minEmpty},minTime:${p.weights.minTime}};`:""}render()">
+        <div style="font-weight:700;font-size:15px;margin-bottom:2px">${p.name}</div>
+        <div style="font-size:12px;color:var(--text-dim)">${p.desc}</div>
+      </button>`;
+    });
+    h+=`</div>`;
+    if(S.profile==="custom"){
+      h+=`<div style="padding:16px;background:var(--input-bg);border-radius:12px;border:1px solid var(--border);margin-bottom:16px">`;
+      [["minBuses","מינימום אוטובוסים"],["minEmpty","מינימום מושבים ריקים"],["minTime","מינימום זמן נסיעה"]].forEach(([k,l])=>{
+        h+=`<div style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;font-size:13px;color:var(--text-dim);margin-bottom:6px"><span>${l}</span><span style="background:var(--accent);color:#fff;border-radius:6px;padding:1px 8px;font-weight:700;font-size:12px">${S.weights[k]}</span></div>
+        <input type="range" min="0" max="10" value="${S.weights[k]}" oninput="S.weights.${k}=+this.value;render()" style="width:100%;accent-color:var(--accent)"></div>`;
+      });
+      h+=`</div>`;
+    }
+    h+=`<div style="padding:12px 16px;background:#f0fdf4;border-radius:10px;font-size:13px;font-weight:500;color:#065f46;display:flex;gap:14px;flex-wrap:wrap">
+      <span>📋 ${vs.length} נקודות</span><span>👥 ${tP}</span><span>🛡 +${reservePct}% = ${Math.ceil(tP*(1+reservePct/100))}</span>
+      ${S.splitGender?`<span>👦${tB} 👧${tG}</span>`:""}${S.splitArea?`<span>📍 ${areas.length} מחוזות</span>`:""}
+    </div>
+    <div style="display:flex;justify-content:space-between;margin-top:24px">
+      <button class="btn btn-ghost" onclick="S.step=2;render()">← חזרה</button>
+      <button class="btn btn-primary" style="font-size:16px;padding:12px 36px;background:linear-gradient(135deg,#1d4ed8,#1e40af);border-radius:12px" onclick="optimize()">🚀 חשב הסעות</button>
+    </div></div>`;
+  }
+
+  // ═══ Results ═══
+  if(S.step===4&&S.result){
+    const R=S.result;
+    h+=`<div class="fu">
+    <div style="margin-bottom:18px;padding:24px;background:linear-gradient(135deg,#0f2847,#1d4ed8);border-radius:16px;color:#fff">
+      <h2 style="font-size:22px;font-weight:800;margin-bottom:16px">📊 סיכום</h2>
+      <div class="summary-box">`;
+    [{l:"חניכים",v:R.totalPassengers,i:"👥"},{l:"כולל רזרבה",v:R.totalWithReserve,i:"🛡"},{l:"אוטובוסים",v:R.totalBuses,i:"🚌"},{l:"מושבים",v:R.totalSeats,i:"💺"},{l:"ריקים",v:R.emptySeats,i:"📉"}].concat(R.totalCost>0?[{l:"עלות",v:"₪"+R.totalCost.toLocaleString(),i:"💰"}]:[]).forEach(x=>{
+      h+=`<div class="summary-item"><div style="font-size:20px">${x.i}</div><div style="font-size:22px;font-weight:800">${x.v}</div><div style="font-size:11px;opacity:.7">${x.l}</div></div>`;
+    });
+    h+=`</div></div>
+    <div class="np" style="display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap">
+      <button class="btn btn-ghost" onclick="S.step=3;render()">← ערוך</button>
+      <button class="btn btn-ghost" onclick="copyAll()">📋 העתק הכל</button>
+      <button class="btn btn-ghost" onclick="window.print()">🖨 הדפס</button>
+      <button class="btn btn-primary" style="padding:10px 20px" onclick="exportExcel()">📥 ייצוא Excel</button>
+    </div>`;
+
+    R.groups.forEach((g,gi)=>{
+      const gDest=g.destination||S.defaultDestination||"יעד";
+      const gTime=g.arrivalTime||S.defaultArrivalTime||"09:30";
+      h+=`<div style="margin-bottom:24px">
+        <h3 style="font-size:16px;font-weight:700;margin-bottom:12px;padding:8px 14px;background:var(--accent-light);border-radius:10px;display:flex;justify-content:space-between;flex-wrap:wrap">
+          <span>📍 ${g.label} → ${gDest} (${gTime})</span><span style="font-size:13px;font-weight:500;color:var(--text-dim)">${g.totalPassengers} חניכים | ${g.totalBuses} אוטובוסים${g.totalCost>0?" | ₪"+g.totalCost.toLocaleString():""}</span>
+        </h3><div style="display:flex;flex-direction:column;gap:12px">`;
+
+      R.allBuses.filter(b=>g.buses.some(gb=>gb.id===b.id)&&b.totalPassengers>0).forEach(bus=>{
+        const pct=Math.min(100,(bus.totalPassengers/bus.seats)*100);
+        const color=pct>95?"var(--success)":pct>80?"var(--accent)":"var(--warn)";
+        h+=`<div class="card" style="margin-bottom:0">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <div><h4 style="font-size:16px;font-weight:700">${bus.icon} אוטובוס ${bus.id} — ${bus.type}</h4>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:2px">${bus.seats} מקומות | ${bus.totalPassengers} נוסעים | ${bus.seats-bus.totalPassengers} ריקים${bus.totalKm?" | "+bus.totalKm+" ק״מ":""}${bus.totalTravelMin?" | ~"+bus.totalTravelMin+" דק׳":""}${bus.price>0?" | ₪"+bus.price.toLocaleString():""}</div></div>
+            <div style="text-align:center"><div style="font-size:11px;color:var(--text-dim)">יציאה</div><div style="font-size:20px;font-weight:800;color:var(--accent)">${bus.departureTime}</div></div>
+          </div>
+          <div class="bar-bg"><div class="bar-fill" style="width:${pct}%;background:${color}"></div></div>
+          <table><thead><tr><th style="text-align:right">#</th><th style="text-align:right">שעה</th><th style="text-align:right">סניף</th><th style="text-align:right">כתובת</th><th style="text-align:center">מרחק</th><th style="text-align:center">עולים</th><th style="text-align:center">סה״כ</th></tr></thead><tbody>`;
+        bus.schedule.forEach((s,i)=>{
+          h+=`<tr><td style="color:var(--text-dim);font-weight:600">${i+1}</td><td style="font-weight:700">${s.time}</td><td style="font-weight:500">${s.name}${s.split?'<span class="tag">פיצול</span>':""}</td><td style="color:var(--text-dim);font-size:12px">${s.address||"—"}</td><td style="text-align:center;font-size:11px;color:var(--text-dim)">${s.distInfo||""}</td><td style="text-align:center;font-weight:600">+${s.passengers}</td><td style="text-align:center;font-weight:700;color:var(--accent)">${s.runningTotal}</td></tr>`;
+        });
+        h+=`<tr style="background:#f0fdf4;font-weight:700"><td colspan="2">~${bus.estimatedArrival}</td><td colspan="3">🎯 ${bus.destination||gDest}</td><td></td><td style="text-align:center;color:var(--success)">${bus.totalPassengers}</td></tr></tbody></table>
+        <div class="np" style="margin-top:8px;display:flex;gap:6px">
+          <a class="wa-btn" href="https://wa.me/?text=${encodeURIComponent(`🚌 אוטובוס ${bus.id} — ${bus.type} (${bus.seats})\n📍 ${bus.destination||gDest}\n⏰ ${bus.departureTime} → ~${bus.estimatedArrival}\n\n${bus.schedule.map((s,i)=>`${i+1}. ${s.time} — ${s.name} (${s.address||""}) — ${s.passengers} [${s.runningTotal}]`).join("\n")}\n\nסה״כ: ${bus.totalPassengers}/${bus.seats}`)}" target="_blank">📱 ווטסאפ</a>
+          <button class="btn btn-ghost" style="font-size:12px;padding:5px 12px" onclick="navigator.clipboard.writeText('#${bus.id} ${bus.type} | ${bus.departureTime}\\n${bus.schedule.map(s=>s.time+" | "+s.name+" +"+s.passengers+" ["+s.runningTotal+"]").join("\\n")}')">📋 העתק</button>
+        </div></div>`;
+      });
+      h+=`</div></div>`;
+    });
+
+    h+=`<div class="np" style="text-align:center;margin-top:24px;margin-bottom:40px"><button class="btn btn-ghost" style="padding:10px 28px" onclick="S.step=0;S.result=null;render()">🔄 התחל מחדש</button></div></div>`;
+  }
+
+  return h;
+}
+
+function copyAll(){
+  const R=S.result;if(!R)return;
+  let t=`📋 הסעות\n${"═".repeat(30)}\n${R.totalPassengers} חניכים | ${R.totalBuses} אוטובוסים | ${R.emptySeats} ריקים\n\n`;
+  R.allBuses.filter(b=>b.totalPassengers>0).forEach(b=>{
+    t+=`${"─".repeat(28)}\n${b.icon} #${b.id} ${b.type} (${b.seats}) | ${b.departureTime} → ${b.destination||""}\n`;
+    b.schedule.forEach((s,i)=>{t+=`  ${i+1}. ${s.time} | ${s.name} (${s.address||""}) +${s.passengers} [${s.runningTotal}]\n`});
+    t+=`  סה״כ: ${b.totalPassengers}/${b.seats}\n\n`;
+  });
+  navigator.clipboard.writeText(t);
+}
+
+function exportExcel(){
+  const R=S.result;if(!R)return;
+  const wb=XLSX.utils.book_new();
+
+  // Summary sheet
+  const summaryData=[
+    ["📊 סיכום הזמנה"],
+    ["תאריך",S.eventDate||""],
+    [],
+    ["סה״כ חניכים",R.totalPassengers],
+    ["כולל רזרבה",R.totalWithReserve],
+    ["סה״כ אוטובוסים",R.totalBuses],
+    ["סה״כ מושבים",R.totalSeats],
+    ["מושבים ריקים",R.emptySeats],
+    ["עלות כוללת",R.totalCost>0?R.totalCost:""],
+    [],
+    ["פירוט לפי קבוצות:"],
+    ["קבוצה","יעד","שעת הגעה","חניכים","אוטובוסים","עלות"],
+  ];
+  R.groups.forEach(g=>{
+    summaryData.push([g.label,g.destination||S.defaultDestination||"",g.arrivalTime||S.defaultArrivalTime||"",g.totalPassengers,g.totalBuses,g.totalCost>0?g.totalCost:""]);
+  });
+  const summaryWs=XLSX.utils.aoa_to_sheet(summaryData);
+  summaryWs["!cols"]=[{wch:20},{wch:25},{wch:12},{wch:12},{wch:12},{wch:12}];
+  XLSX.utils.book_append_sheet(wb,summaryWs,"סיכום");
+
+  // Per-group sheets
+  R.groups.forEach(g=>{
+    const gDest=g.destination||S.defaultDestination||"יעד";
+    const gTime=g.arrivalTime||S.defaultArrivalTime||"09:30";
+    const groupBuses=R.allBuses.filter(b=>g.buses.some(gb=>gb.id===b.id)&&b.totalPassengers>0);
+    const rows=[];
+    rows.push(["יעד: "+gDest,"","שעת הגעה: "+gTime,"","חניכים: "+g.totalPassengers,"אוטובוסים: "+g.totalBuses]);
+    rows.push([]);
+    rows.push(["מחיר","מס אוטובוס","שעה","כתובת","סניף","חניכים","מלווים נוספים","סהכ","אחראי אוטובוס","נהג","בוצעה שיחה עם הנהג ?","שעת יציאה מהסניף","הגיעו למסלול ?","הגיעו לבית ?","הערות"]);
+    groupBuses.forEach(bus=>{
+      bus.schedule.forEach((stop,si)=>{
+        const row=[];
+        row.push(si===0&&bus.price>0?bus.price:"");
+        row.push(si===0?bus.id:"");
+        row.push(stop.time);
+        row.push(stop.address||"");
+        row.push(stop.name);
+        row.push(stop.passengers);
+        row.push("");
+        row.push(si===0?bus.totalPassengers:"");
+        row.push(stop.contact||"");
+        row.push("");
+        row.push("");
+        row.push(si===0?bus.departureTime:"");
+        row.push("");
+        row.push("");
+        row.push(stop.split?"פיצול":"");
+        rows.push(row);
+      });
+      rows.push([]);
+    });
+    rows.push([]);
+    rows.push([g.totalCost>0?g.totalCost:"","","","","",g.totalPassengers]);
+    const ws=XLSX.utils.aoa_to_sheet(rows);
+    ws["!cols"]=[{wch:10},{wch:14},{wch:8},{wch:28},{wch:18},{wch:8},{wch:14},{wch:6},{wch:28},{wch:22},{wch:18},{wch:16},{wch:14},{wch:12},{wch:20}];
+    XLSX.utils.book_append_sheet(wb,ws,g.label.substring(0,31));
+  });
+
+  XLSX.writeFile(wb,"סידור_הסעות_"+(S.eventDate||new Date().toISOString().slice(0,10))+".xlsx");
+}
+
+render();
+</script>
+</body>
+</html>
